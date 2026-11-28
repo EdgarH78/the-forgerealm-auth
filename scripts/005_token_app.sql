@@ -2,9 +2,9 @@
 -- was started for, carried to the refresh tokens it issues so refresh reissues
 -- the same audience. NULL is a session login, as every row before this was.
 -- Nullable with no default: a metadata-only change. The previous release still
--- runs after it because its statements never name the column. Apply in
--- production before merging the release that reads it (the service refuses to
--- start without it). Safe to run twice.
+-- runs after it because its statements never name the column. The deploy
+-- workflow's migrate job applies it before the release that reads it goes live
+-- (the service refuses to start without it). Safe to run twice.
 --
 -- Rollback: the previous release ignores app, so it would refresh a Foundry
 -- refresh token into a full session token. When rolling the code back, also run

@@ -44,6 +44,36 @@ func (db *PostgresDB) InitDB() error {
 	return nil
 }
 
+// requiredColumns are columns this release reads and writes that a migration
+// added after the table was created. There is no migration runner, so a
+// release deployed before its migration was applied by hand would fail every
+// sign-in; checking at startup fails the deploy instead.
+var requiredColumns = []struct{ table, column string }{
+	{"token_logins", "app"},   // 005_token_app.sql
+	{"refresh_tokens", "app"}, // 005_token_app.sql
+}
+
+// RequireSchema returns an error naming the first required column missing
+// from the forgerealm_auth schema.
+func (db *PostgresDB) RequireSchema(ctx context.Context) error {
+	for _, c := range requiredColumns {
+		var present bool
+		err := db.pool.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema = 'forgerealm_auth' AND table_name = $1 AND column_name = $2
+			)
+		`, c.table, c.column).Scan(&present)
+		if err != nil {
+			return fmt.Errorf("check schema: %w", err)
+		}
+		if !present {
+			return fmt.Errorf("column forgerealm_auth.%s.%s is missing: apply the scripts/ migrations first", c.table, c.column)
+		}
+	}
+	return nil
+}
+
 // CloseDB closes the database connection pool
 func (db *PostgresDB) CloseDB() {
 	if db.pool != nil {
@@ -126,19 +156,20 @@ func (db *PostgresDB) VerifyRefreshToken(ctx context.Context, token string) (str
 	return patreonID, nil
 }
 
-// StoreRefreshToken stores a hashed refresh token for a user
-func (db *PostgresDB) StoreRefreshToken(ctx context.Context, patreonID, token string) error {
+// StoreRefreshToken stores a hashed refresh token for a user and the app it was
+// issued for. A session token (app "") stores NULL, as before apps existed.
+func (db *PostgresDB) StoreRefreshToken(ctx context.Context, patreonID, token, app string) error {
 	// Hash the token before storing
 	tokenHash := hashToken(token)
 
 	query := `
-		INSERT INTO forgerealm_auth.refresh_tokens (patreon_id, id, expires_at)
-		VALUES ($1, $2, CURRENT_TIMESTAMP + INTERVAL '30 days')
+		INSERT INTO forgerealm_auth.refresh_tokens (patreon_id, id, expires_at, app)
+		VALUES ($1, $2, CURRENT_TIMESTAMP + INTERVAL '30 days', NULLIF($3, ''))
 		ON CONFLICT (id) DO UPDATE
-		SET id = $2, expires_at = CURRENT_TIMESTAMP + INTERVAL '30 days'
+		SET id = $2, expires_at = CURRENT_TIMESTAMP + INTERVAL '30 days', app = NULLIF($3, '')
 	`
 
-	_, err := db.pool.Exec(ctx, query, patreonID, string(tokenHash))
+	_, err := db.pool.Exec(ctx, query, patreonID, string(tokenHash), app)
 	if err != nil {
 		log.Printf("ERROR: Failed to store refresh token for Patreon ID %s: %v", patreonID, err)
 		return err
@@ -167,13 +198,15 @@ func (db *PostgresDB) GetTierCodeForUser(ctx context.Context, patreonID string) 
 	return tierID, nil
 }
 
-func (db *PostgresDB) SaveTokenLogin(ctx context.Context, token string, expiresAt time.Time) error {
+// SaveTokenLogin starts a token login for app ("" for a session login, stored
+// as NULL).
+func (db *PostgresDB) SaveTokenLogin(ctx context.Context, token string, expiresAt time.Time, app string) error {
 	query := `
-		INSERT INTO forgerealm_auth.token_logins (token, expires_at)
-		VALUES ($1, $2)
+		INSERT INTO forgerealm_auth.token_logins (token, expires_at, app)
+		VALUES ($1, $2, NULLIF($3, ''))
 	`
 
-	_, err := db.pool.Exec(ctx, query, token, expiresAt)
+	_, err := db.pool.Exec(ctx, query, token, expiresAt, app)
 	if err != nil {
 		log.Printf("ERROR: Failed to save token login: %v", err)
 		return err
@@ -183,17 +216,21 @@ func (db *PostgresDB) SaveTokenLogin(ctx context.Context, token string, expiresA
 	return nil
 }
 
-func (db *PostgresDB) CheckTokenLogin(ctx context.Context, token string) (bool, string, error) {
+// CheckTokenLogin returns whether the login is fulfilled, the user id the
+// first time a fulfilled login is checked ("" after that), and the app the
+// login was started for ("" for a session login).
+func (db *PostgresDB) CheckTokenLogin(ctx context.Context, token string) (bool, string, string, error) {
 	var fulfilled bool
 	var userID *string
 	var jwtConsumed bool
+	var app string
 	err := db.pool.QueryRow(ctx,
-		`SELECT fulfilled, user_id, jwt_consumed FROM forgerealm_auth.token_logins WHERE token = $1 AND expires_at > now()`,
+		`SELECT fulfilled, user_id, jwt_consumed, COALESCE(app, '') FROM forgerealm_auth.token_logins WHERE token = $1 AND expires_at > now()`,
 		token,
-	).Scan(&fulfilled, &userID, &jwtConsumed)
+	).Scan(&fulfilled, &userID, &jwtConsumed, &app)
 	if err != nil {
 		log.Printf("ERROR: Failed to check token login: %v", err)
-		return false, "", err
+		return false, "", "", err
 	}
 
 	var userIDStr string
@@ -219,7 +256,7 @@ func (db *PostgresDB) CheckTokenLogin(ctx context.Context, token string) (bool, 
 	}
 
 	log.Printf("INFO: Successfully checked token login for token: %s", token)
-	return fulfilled, userIDStr, nil
+	return fulfilled, userIDStr, app, nil
 }
 
 func (db *PostgresDB) FulfillTokenLogin(ctx context.Context, token string, userID string) error {

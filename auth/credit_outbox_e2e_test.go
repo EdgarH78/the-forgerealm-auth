@@ -277,7 +277,7 @@ func TestE2E_RefreshIssuesCurrentAccount(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, postWebhook(t, a, "members:pledge:create",
 		memberWebhook("refresh_user", "Master", "active_patron", "", "", 2500)).Code)
-	require.NoError(t, tc.db.StoreRefreshToken(ctx, "refresh_user", "first_refresh_token"))
+	require.NoError(t, tc.db.StoreRefreshToken(ctx, "refresh_user", "first_refresh_token", ""))
 
 	// The membership lapses after the refresh token was issued.
 	require.Equal(t, http.StatusOK, postWebhook(t, a, "members:pledge:delete",

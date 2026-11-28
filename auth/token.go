@@ -13,9 +13,9 @@ import (
 )
 
 type TokenDatabase interface {
-	SaveTokenLogin(ctx context.Context, token string, expiresAt time.Time) error
-	CheckTokenLogin(ctx context.Context, token string) (bool, string, error)
-	StoreRefreshToken(ctx context.Context, userID string, token string) error
+	SaveTokenLogin(ctx context.Context, token string, expiresAt time.Time, app string) error
+	CheckTokenLogin(ctx context.Context, token string) (fulfilled bool, userID string, app string, err error)
+	StoreRefreshToken(ctx context.Context, patreonID, token, app string) error
 	GetPatreonIDFromUserID(ctx context.Context, userID string) (string, error)
 	GetUserAccount(ctx context.Context, patreonID string) (db.UserAccount, error)
 }
@@ -28,14 +28,20 @@ func NewTokenLogin(db TokenDatabase) *TokenLogin {
 	return &TokenLogin{db: db}
 }
 
-// POST /auth/token/start
-// Body: { client_name: string } (optional)
+// POST /auth/token/start?app=foundry
+// app is optional; without it the login issues a session token. The body is
+// not read.
 // Response: { token: string }
 func (t *TokenLogin) StartTokenLogin(w http.ResponseWriter, r *http.Request) {
+	app := r.URL.Query().Get("app")
+	if _, err := appClaims(app); err != nil {
+		http.Error(w, "Unknown app", http.StatusBadRequest)
+		return
+	}
 	token := uuid.New().String()
 	expiry := time.Now().Add(10 * time.Minute)
 
-	err := t.db.SaveTokenLogin(r.Context(), token, expiry)
+	err := t.db.SaveTokenLogin(r.Context(), token, expiry, app)
 	if err != nil {
 		http.Error(w, "Failed to create login token", http.StatusInternalServerError)
 		return
@@ -63,7 +69,7 @@ func (t *TokenLogin) CheckTokenStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fulfilled, userID, err := t.db.CheckTokenLogin(r.Context(), token)
+	fulfilled, userID, app, err := t.db.CheckTokenLogin(r.Context(), token)
 	if err != nil {
 		http.Error(w, "Invalid or expired token", http.StatusNotFound)
 		return
@@ -73,8 +79,8 @@ func (t *TokenLogin) CheckTokenStatus(w http.ResponseWriter, r *http.Request) {
 		Fulfilled: fulfilled,
 	}
 
-	// If token is fulfilled, issue tokens with the current tier and status.
-	// Closed accounts get none (ED77).
+	// If token is fulfilled, issue tokens with the current tier and status, for
+	// the app the login was started for. Closed accounts get none (ED77).
 	if fulfilled && userID != "" {
 		patreonID, err := t.db.GetPatreonIDFromUserID(r.Context(), userID)
 		if err != nil {
@@ -91,7 +97,7 @@ func (t *TokenLogin) CheckTokenStatus(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Account closed", http.StatusForbidden)
 			return
 		}
-		jwtToken, refreshToken, err := issueTokens(r.Context(), t.db, account)
+		jwtToken, refreshToken, err := issueTokens(r.Context(), t.db, account, app)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return

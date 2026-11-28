@@ -57,14 +57,14 @@ func (m *MockDatabase) RecordWebhook(ctx context.Context, rec db.WebhookRecord) 
 	return args.Error(0)
 }
 
-func (m *MockDatabase) StoreRefreshToken(ctx context.Context, patreonID, token string) error {
-	args := m.Called(ctx, patreonID, token)
+func (m *MockDatabase) StoreRefreshToken(ctx context.Context, patreonID, token, app string) error {
+	args := m.Called(ctx, patreonID, token, app)
 	return args.Error(0)
 }
 
-func (m *MockDatabase) RotateRefreshToken(ctx context.Context, token string) (string, error) {
+func (m *MockDatabase) RotateRefreshToken(ctx context.Context, token string) (string, string, error) {
 	args := m.Called(ctx, token)
-	return args.String(0), args.Error(1)
+	return args.String(0), args.String(1), args.Error(2)
 }
 
 func (m *MockDatabase) FulfillTokenLogin(ctx context.Context, token string, userID string) error {
@@ -643,7 +643,7 @@ func TestHandleCallback_CompleteFlow(t *testing.T) {
 			if strings.Contains(tt.name, "successful_authentication") {
 				tt.mockDB.On("SaveUser", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 				tt.mockDB.On("GetUserAccount", mock.Anything, mock.Anything).Return(db.UserAccount{ID: "test-uuid-1234", PatreonID: "test_user_123", TierID: "apprentice", PatronStatus: "active_patron"}, nil)
-				tt.mockDB.On("StoreRefreshToken", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+				tt.mockDB.On("StoreRefreshToken", mock.Anything, mock.Anything, mock.Anything, "").Return(nil)
 				// Only expect FulfillTokenLogin if state is not "state" and not empty
 				if strings.Contains(tt.name, "token_login") && tt.state != "state" && tt.state != "" {
 					tt.mockDB.On("FulfillTokenLogin", mock.Anything, mock.Anything, mock.Anything).Return(nil)
@@ -657,7 +657,7 @@ func TestHandleCallback_CompleteFlow(t *testing.T) {
 			} else if strings.Contains(tt.name, "store_refresh_token_failure") {
 				tt.mockDB.On("SaveUser", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 				tt.mockDB.On("GetUserAccount", mock.Anything, mock.Anything).Return(db.UserAccount{ID: "test-uuid-1234", PatreonID: "test_user_123", TierID: "apprentice", PatronStatus: "active_patron"}, nil)
-				tt.mockDB.On("StoreRefreshToken", mock.Anything, mock.Anything, mock.Anything).Return(fmt.Errorf("refresh token error"))
+				tt.mockDB.On("StoreRefreshToken", mock.Anything, mock.Anything, mock.Anything, "").Return(fmt.Errorf("refresh token error"))
 			}
 
 			// Create mock OAuth config
@@ -810,7 +810,7 @@ func TestHandleCallback_AdmitsLapsedPatrons(t *testing.T) {
 			mockDB := &MockDatabase{}
 			mockDB.On("SaveUser", mock.Anything, "lapsed_user", mock.Anything, mock.Anything, mock.Anything, tt.wantTier, tt.status, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 			mockDB.On("GetUserAccount", mock.Anything, "lapsed_user").Return(db.UserAccount{ID: "uuid-1", PatreonID: "lapsed_user", TierID: tt.wantTier, PatronStatus: tt.status}, nil)
-			mockDB.On("StoreRefreshToken", mock.Anything, "lapsed_user", mock.Anything).Return(nil)
+			mockDB.On("StoreRefreshToken", mock.Anything, "lapsed_user", mock.Anything, "").Return(nil)
 
 			w := callbackWithIdentity(t, mockDB, identityWith(tt.status, tt.tier))
 			require.Equal(t, http.StatusOK, w.Code, w.Body.String())

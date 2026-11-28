@@ -194,6 +194,12 @@ func (a *Admin) verifyUserToken(tokenString string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Only a session token, which has no audience, can be exchanged. A Foundry
+	// token (aud atlasforge-foundry) or any other audience-bound token is
+	// refused (AtlasForge for Foundry AD11).
+	if aud, err := token.Claims.GetAudience(); err != nil || len(aud) > 0 {
+		return "", fmt.Errorf("token has an audience")
+	}
 	sub, err := token.Claims.GetSubject()
 	if err != nil || !uuidPattern.MatchString(sub) {
 		return "", fmt.Errorf("invalid subject")

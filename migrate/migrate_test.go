@@ -95,23 +95,25 @@ func run(t *testing.T, conn *pgx.Conn, dir string) (string, error) {
 	return out.String(), err
 }
 
-// AC1: a fresh database gets 001-004 applied in order and four rows recorded.
+// AC1: a fresh database gets every script applied in order and one row each.
 func TestFreshDatabaseAppliesAllScripts(t *testing.T) {
 	conn := newDatabase(t)
 
 	out, err := run(t, conn, scriptsDir)
 	require.NoError(t, err)
 
-	require.Equal(t, []string{"001", "002", "003", "004"}, recordedVersions(t, conn))
+	require.Equal(t, []string{"001", "002", "003", "004", "005"}, recordedVersions(t, conn))
 	require.True(t, tableExists(t, conn, "forgerealm_auth.roles"))
 	require.True(t, tableExists(t, conn, "forgerealm_auth.credit_outbox"))
 	require.Contains(t, out, "applied 001_create_tables.sql")
 	require.Contains(t, out, "applied 004_roles.sql")
+	require.Contains(t, out, "applied 005_token_app.sql")
 	require.NotContains(t, out, "baselined")
 }
 
-// AC2: a database migrated by hand, with no tracking table, is baselined
-// without re-running the scripts.
+// AC2: a database migrated by hand to 004, with no tracking table (production
+// before the runner), is baselined at 001-004 without re-running them, and
+// the later scripts are applied.
 func TestHandMigratedDatabaseIsBaselined(t *testing.T) {
 	conn := newDatabase(t)
 	ctx := context.Background()
@@ -125,11 +127,14 @@ func TestHandMigratedDatabaseIsBaselined(t *testing.T) {
 	out, err := run(t, conn, scriptsDir)
 	require.NoError(t, err)
 
-	require.Equal(t, []string{"001", "002", "003", "004"}, recordedVersions(t, conn))
+	require.Equal(t, []string{"001", "002", "003", "004", "005"}, recordedVersions(t, conn))
 	for _, v := range []string{"001", "002", "003", "004"} {
 		require.Contains(t, out, "baselined "+v)
 	}
-	require.NotContains(t, out, "applied")
+	for _, f := range []string{"001_create_tables.sql", "002_add_jwt_consumed_field.sql", "003_credit_outbox.sql", "004_roles.sql"} {
+		require.NotContains(t, out, "applied "+f)
+	}
+	require.Contains(t, out, "applied 005_token_app.sql")
 }
 
 // AC3: a second run applies nothing.
@@ -141,7 +146,7 @@ func TestSecondRunAppliesNothing(t *testing.T) {
 	out, err := run(t, conn, scriptsDir)
 	require.NoError(t, err)
 
-	require.Equal(t, []string{"001", "002", "003", "004"}, recordedVersions(t, conn))
+	require.Equal(t, []string{"001", "002", "003", "004", "005"}, recordedVersions(t, conn))
 	require.NotContains(t, out, "applied")
 	require.NotContains(t, out, "baselined")
 	require.Contains(t, out, "skipped 001_create_tables.sql")
@@ -181,7 +186,7 @@ func TestFailingScriptLeavesNoRow(t *testing.T) {
 	require.False(t, tableExists(t, conn, "forgerealm_auth.never"))
 }
 
-// A script with its own BEGIN/COMMIT (003, 004 and the coming 005) still gets
+// A script with its own BEGIN/COMMIT (003, 004 and 005) still gets
 // its row, and a failure inside it records nothing.
 func TestScriptWithOwnTransaction(t *testing.T) {
 	conn := newDatabase(t)

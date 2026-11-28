@@ -48,6 +48,14 @@ cp .env.example .env
 # Applies every unapplied scripts/NNN_*.sql and records it in forgerealm_auth.schema_migrations
 DATABASE_URL=postgres://... go run ./cmd/migrate
 ```
+The deploy workflow runs the same migrator before each deploy, so a release's
+scripts are applied before its code goes live. The service refuses to start if
+a column it needs is missing. Local compose runs the scripts only on an empty
+volume; for an existing local auth database volume, run the migrator above.
+
+Rolling back past 005's release: also revoke Foundry refresh tokens
+(`UPDATE forgerealm_auth.refresh_tokens SET revoked = true WHERE app IS NOT NULL;`),
+because older releases would refresh them into session tokens.
 
 6. Run the service:
 ```bash
@@ -78,7 +86,13 @@ go run main.go
 - `GET /`: Home page
 - `GET /auth/login`: Initiate Patreon OAuth2 login
 - `GET /auth/callback`: OAuth2 callback handler
-- `POST /auth/refresh`: Refresh JWT token using refresh token
+- `POST /auth/refresh`: Refresh JWT token using refresh token. The new tokens are for the same app as the refresh token
+- `POST /auth/token/start`: Start a token (polling) login. `?app=foundry` makes it a Foundry module sign-in; any other `app` is 400
+- `GET /auth/token/status?token=...`: Poll a token login; once fulfilled, returns the JWT and refresh token one time
+
+### Token kinds
+- **Session** (no `app`): claims `sub`, `tier`, `patron_status`, `iss=forgerealm-auth`, `iat`, `exp` (4 hours). No `aud`.
+- **Foundry** (`app=foundry`): the session claims plus `aud=atlasforge-foundry` and `scope=["maps:list","export"]`. AtlasForge's API refuses it outside its Foundry allowlist, and `/auth/admin/token` refuses it.
 
 ### Webhook Endpoints
 - `POST /auth/webhook`: Webhook endpoint for Patreon member events

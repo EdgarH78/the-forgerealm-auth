@@ -32,6 +32,11 @@ type TestContainer struct {
 }
 
 func setupTestContainer(t *testing.T) *TestContainer {
+	return setupTestContainerWith(t, migrationFiles...)
+}
+
+// setupTestContainerWith starts Postgres and applies only the given migrations.
+func setupTestContainerWith(t *testing.T, migrations ...string) *TestContainer {
 	ctx := context.Background()
 
 	// Start PostgreSQL container
@@ -75,7 +80,7 @@ func setupTestContainer(t *testing.T) *TestContainer {
 	require.NoError(t, err)
 
 	// Run database migrations
-	err = runMigrations(testDB.GetPool())
+	err = applyMigrations(testDB.GetPool(), migrations...)
 	require.NoError(t, err)
 
 	return &TestContainer{
@@ -96,47 +101,25 @@ func (tc *TestContainer) cleanup() {
 	}
 }
 
-func runMigrations(pool *pgxpool.Pool) error {
-	// Read the first migration script
-	migrationSQL1, err := os.ReadFile("../scripts/001_create_tables.sql")
-	if err != nil {
-		return fmt.Errorf("failed to read migration file 1: %v", err)
-	}
+// migrationFiles are the scripts every e2e database gets, in order.
+var migrationFiles = []string{
+	"../scripts/001_create_tables.sql",
+	"../scripts/002_add_jwt_consumed_field.sql",
+	"../scripts/003_credit_outbox.sql",
+	"../scripts/004_roles.sql",
+	"../scripts/005_token_app.sql",
+}
 
-	// Read the second migration script
-	migrationSQL2, err := os.ReadFile("../scripts/002_add_jwt_consumed_field.sql")
-	if err != nil {
-		return fmt.Errorf("failed to read migration file 2: %v", err)
+func applyMigrations(pool *pgxpool.Pool, files ...string) error {
+	for _, file := range files {
+		sql, err := os.ReadFile(file)
+		if err != nil {
+			return fmt.Errorf("failed to read migration %s: %v", file, err)
+		}
+		if _, err = pool.Exec(context.Background(), string(sql)); err != nil {
+			return fmt.Errorf("failed to execute migration %s: %v", file, err)
+		}
 	}
-
-	// Execute first migration
-	_, err = pool.Exec(context.Background(), string(migrationSQL1))
-	if err != nil {
-		return fmt.Errorf("failed to execute first migration: %v", err)
-	}
-
-	// Execute second migration
-	_, err = pool.Exec(context.Background(), string(migrationSQL2))
-	if err != nil {
-		return fmt.Errorf("failed to execute second migration: %v", err)
-	}
-
-	migrationSQL3, err := os.ReadFile("../scripts/003_credit_outbox.sql")
-	if err != nil {
-		return fmt.Errorf("failed to read migration file 3: %v", err)
-	}
-	if _, err = pool.Exec(context.Background(), string(migrationSQL3)); err != nil {
-		return fmt.Errorf("failed to execute third migration: %v", err)
-	}
-
-	migrationSQL4, err := os.ReadFile("../scripts/004_roles.sql")
-	if err != nil {
-		return fmt.Errorf("failed to read migration file 4: %v", err)
-	}
-	if _, err = pool.Exec(context.Background(), string(migrationSQL4)); err != nil {
-		return fmt.Errorf("failed to execute fourth migration: %v", err)
-	}
-
 	return nil
 }
 
@@ -347,7 +330,7 @@ func TestE2E_RefreshTokenFlow(t *testing.T) {
 
 		// Store refresh token
 		refreshToken := "test_refresh_token_123"
-		err = tc.db.StoreRefreshToken(context.Background(), userID, refreshToken)
+		err = tc.db.StoreRefreshToken(context.Background(), userID, refreshToken, "")
 		require.NoError(t, err)
 
 		// Verify refresh token
@@ -375,7 +358,7 @@ func TestE2E_RefreshTokenFlow(t *testing.T) {
 		require.NoError(t, err)
 
 		refreshToken := "test_refresh_token_999"
-		err = tc.db.StoreRefreshToken(context.Background(), userID, refreshToken)
+		err = tc.db.StoreRefreshToken(context.Background(), userID, refreshToken, "")
 		require.NoError(t, err)
 
 		// Create request with refresh token in JSON body
@@ -507,7 +490,7 @@ func TestE2E_HandleAuthStatus(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		jwtToken, err := generateJWT(patreonID, tier, "active_patron")
+		jwtToken, err := generateJWT(patreonID, tier, "active_patron", "")
 		require.NoError(t, err)
 
 		req := httptest.NewRequest("GET", "/auth/status", nil)

@@ -11,7 +11,7 @@ services:
       POSTGRES_PASSWORD: forgerealm
       POSTGRES_DB: forgerealm_auth
     volumes:
-      # Runs 001 to 004 in order on the first start of an empty volume. z lets
+      # Runs 001 to 005 in order on the first start of an empty volume. z lets
       # SELinux hosts (Fedora) read the directory.
       - ../scripts:/docker-entrypoint-initdb.d:ro,z
       - auth-db-data:/var/lib/postgresql/data

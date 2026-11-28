@@ -129,8 +129,8 @@ type ExternalAuth interface {
 type PatreonAuthDb interface {
 	SaveUser(ctx context.Context, patreonID, email, givenName, surName, tierID, patronStatus, accessToken, refreshToken string, tokenExpiry pgtype.Timestamp) error
 	RecordWebhook(ctx context.Context, rec db.WebhookRecord) error
-	RotateRefreshToken(ctx context.Context, token string) (string, error)
-	StoreRefreshToken(ctx context.Context, patreonID, token string) error
+	RotateRefreshToken(ctx context.Context, token string) (patreonID string, app string, err error)
+	StoreRefreshToken(ctx context.Context, patreonID, token, app string) error
 	GetUserAccount(ctx context.Context, patreonID string) (db.UserAccount, error)
 	FulfillTokenLogin(ctx context.Context, token string, userID string) error
 }
@@ -353,7 +353,10 @@ func (a *PatreonAuth) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	jwtToken, refreshToken, err := issueTokens(r.Context(), a.db, account)
+	// The browser that completed the login gets a session token, whatever app
+	// the token login was started for; that app's token is issued by
+	// /auth/token/status.
+	jwtToken, refreshToken, err := issueTokens(r.Context(), a.db, account, "")
 	if err != nil {
 		log.Printf("ERROR: Failed to issue tokens (Patreon ID: %s): %v", userID, err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -390,7 +393,9 @@ func (a *PatreonAuth) HandleCallback(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleRefresh exchanges a refresh token, once, for a token with the user's
-// current tier and patron_status and a new refresh token. Closed accounts are
+// current tier and patron_status and a new refresh token. Both are for the app
+// the refresh token was issued for, so a Foundry token stays a Foundry token
+// and a session token (no app) stays a session token. Closed accounts are
 // refused (ED77, ED78).
 func (a *PatreonAuth) HandleRefresh(w http.ResponseWriter, r *http.Request) {
 	var requestBody RefreshTokenRequest
@@ -403,7 +408,7 @@ func (a *PatreonAuth) HandleRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	patreonID, err := a.db.RotateRefreshToken(r.Context(), requestBody.RefreshToken)
+	patreonID, app, err := a.db.RotateRefreshToken(r.Context(), requestBody.RefreshToken)
 	if err != nil {
 		if !errors.Is(err, db.ErrInvalidRefreshToken) {
 			log.Printf("ERROR: Failed to rotate refresh token: %v", err)
@@ -423,7 +428,7 @@ func (a *PatreonAuth) HandleRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	newJWT, newRefreshToken, err := issueTokens(r.Context(), a.db, account)
+	newJWT, newRefreshToken, err := issueTokens(r.Context(), a.db, account, app)
 	if err != nil {
 		log.Printf("ERROR: Failed to issue tokens (Patreon ID: %s): %v", patreonID, err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -536,27 +541,33 @@ func patronStatusClaim(status string) string {
 }
 
 type refreshTokenStore interface {
-	StoreRefreshToken(ctx context.Context, patreonID, token string) error
+	StoreRefreshToken(ctx context.Context, patreonID, token, app string) error
 }
 
-// issueTokens issues the JWT and a refresh token for an account. Every login
-// and refresh path uses it, so all issue the same tier and patron_status.
-func issueTokens(ctx context.Context, store refreshTokenStore, account db.UserAccount) (string, string, error) {
-	jwtToken, err := generateJWT(account.ID, account.TierID, patronStatusClaim(account.PatronStatus))
+// issueTokens issues the JWT and a refresh token for an account and app ("" for
+// a session). Every login and refresh path uses it, so all issue the same tier
+// and patron_status. The refresh token remembers the app.
+func issueTokens(ctx context.Context, store refreshTokenStore, account db.UserAccount, app string) (string, string, error) {
+	jwtToken, err := generateJWT(account.ID, account.TierID, patronStatusClaim(account.PatronStatus), app)
 	if err != nil {
+		log.Printf("ERROR: Failed to generate token: %v", err)
 		return "", "", fmt.Errorf("Failed to generate token")
 	}
 	refreshToken := generateSecureRandomToken()
-	if err := store.StoreRefreshToken(ctx, account.PatreonID, refreshToken); err != nil {
+	if err := store.StoreRefreshToken(ctx, account.PatreonID, refreshToken, app); err != nil {
 		return "", "", fmt.Errorf("Failed to store refresh token")
 	}
 	return jwtToken, refreshToken, nil
 }
 
-func generateJWT(userID, tierCode, patronStatus string) (string, error) {
+func generateJWT(userID, tierCode, patronStatus, app string) (string, error) {
 	secret := strings.TrimSpace(os.Getenv("JWT_SECRET_CURRENT"))
 	if secret == "" {
 		return "", fmt.Errorf("JWT_SECRET_CURRENT environment variable is not set")
+	}
+	extra, err := appClaims(app)
+	if err != nil {
+		return "", err
 	}
 	claims := jwt.MapClaims{
 		"sub":           userID,
@@ -565,6 +576,9 @@ func generateJWT(userID, tierCode, patronStatus string) (string, error) {
 		"exp":           time.Now().Add(4 * time.Hour).Unix(),
 		"iat":           time.Now().Unix(),
 		"iss":           "forgerealm-auth",
+	}
+	for k, v := range extra {
+		claims[k] = v
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	return token.SignedString([]byte(secret))

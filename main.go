@@ -53,6 +53,9 @@ func main() {
 		log.Fatalf("ERROR: Failed to initialize database: %v", err)
 	}
 	defer db.CloseDB()
+	if err := db.RequireSchema(context.Background()); err != nil {
+		log.Fatalf("ERROR: Database schema is not up to date: %v", err)
+	}
 
 	patreonAuth := auth.NewPatreonAuth(&db, patreonOAuthConfig)
 	log.Printf("INFO: Initialized Patreon authentication handler")

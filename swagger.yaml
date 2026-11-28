@@ -222,21 +222,20 @@ paths:
       description: |
         Creates a new login token for token-based authentication flow.
         The token expires after 10 minutes and can be used to fulfill
-        authentication via the OAuth callback.
+        authentication via the OAuth callback. Without `app` the login issues
+        a session token. With `app=foundry` it issues a Foundry token
+        (`aud: atlasforge-foundry`, `scope: ["maps:list","export"]`), and its
+        refresh token keeps issuing Foundry tokens. The request body is not read.
       tags:
         - Token Login
-      requestBody:
-        description: Optional client information
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                client_name:
-                  type: string
-                  description: Name of the client requesting the token
-                  example: "ForgeRealm Web App"
+      parameters:
+        - name: app
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [foundry]
+          description: The app the login is for. Omit for a session login.
       responses:
         '200':
           description: Login token created
@@ -250,6 +249,13 @@ paths:
                     format: uuid
                     description: The login token to be used for authentication
                     example: "550e8400-e29b-41d4-a716-446655440000"
+        '400':
+          description: Unknown app
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: "Unknown app"
         '500':
           description: Failed to create login token
           content:

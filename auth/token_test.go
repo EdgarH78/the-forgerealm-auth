@@ -19,18 +19,18 @@ type MockTokenDatabase struct {
 	mock.Mock
 }
 
-func (m *MockTokenDatabase) SaveTokenLogin(ctx context.Context, token string, expiresAt time.Time) error {
-	args := m.Called(ctx, token, expiresAt)
+func (m *MockTokenDatabase) SaveTokenLogin(ctx context.Context, token string, expiresAt time.Time, app string) error {
+	args := m.Called(ctx, token, expiresAt, app)
 	return args.Error(0)
 }
 
-func (m *MockTokenDatabase) CheckTokenLogin(ctx context.Context, token string) (bool, string, error) {
+func (m *MockTokenDatabase) CheckTokenLogin(ctx context.Context, token string) (bool, string, string, error) {
 	args := m.Called(ctx, token)
-	return args.Bool(0), args.String(1), args.Error(2)
+	return args.Bool(0), args.String(1), args.String(2), args.Error(3)
 }
 
-func (m *MockTokenDatabase) StoreRefreshToken(ctx context.Context, userID string, token string) error {
-	args := m.Called(ctx, userID, token)
+func (m *MockTokenDatabase) StoreRefreshToken(ctx context.Context, patreonID, token, app string) error {
+	args := m.Called(ctx, patreonID, token, app)
 	return args.Error(0)
 }
 
@@ -49,7 +49,7 @@ func TestStartTokenLogin_Success(t *testing.T) {
 	tokenLogin := &TokenLogin{db: mockDB}
 
 	// We don't know the token value in advance, so use mock.Anything
-	mockDB.On("SaveTokenLogin", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	mockDB.On("SaveTokenLogin", mock.Anything, mock.Anything, mock.Anything, "").Return(nil)
 
 	req := httptest.NewRequest("POST", "/auth/token/start", nil)
 	w := httptest.NewRecorder()
@@ -61,13 +61,13 @@ func TestStartTokenLogin_Success(t *testing.T) {
 	err := json.NewDecoder(w.Body).Decode(&resp)
 	assert.NoError(t, err)
 	assert.NotEmpty(t, resp["token"])
-	mockDB.AssertCalled(t, "SaveTokenLogin", mock.Anything, mock.Anything, mock.Anything)
+	mockDB.AssertCalled(t, "SaveTokenLogin", mock.Anything, mock.Anything, mock.Anything, "")
 }
 
 func TestStartTokenLogin_DBError(t *testing.T) {
 	mockDB := new(MockTokenDatabase)
 	tokenLogin := &TokenLogin{db: mockDB}
-	mockDB.On("SaveTokenLogin", mock.Anything, mock.Anything, mock.Anything).Return(errors.New("db error"))
+	mockDB.On("SaveTokenLogin", mock.Anything, mock.Anything, mock.Anything, "").Return(errors.New("db error"))
 
 	req := httptest.NewRequest("POST", "/auth/token/start", nil)
 	w := httptest.NewRecorder()
@@ -81,10 +81,10 @@ func TestStartTokenLogin_DBError(t *testing.T) {
 func TestCheckTokenStatus_Success(t *testing.T) {
 	mockDB := new(MockTokenDatabase)
 	tokenLogin := &TokenLogin{db: mockDB}
-	mockDB.On("CheckTokenLogin", mock.Anything, "sometoken").Return(true, "test_user_123", nil)
+	mockDB.On("CheckTokenLogin", mock.Anything, "sometoken").Return(true, "test_user_123", "", nil)
 	mockDB.On("GetPatreonIDFromUserID", mock.Anything, "test_user_123").Return("test_patreon_123", nil)
 	mockDB.On("GetUserAccount", mock.Anything, "test_patreon_123").Return(db.UserAccount{ID: "test_user_123", PatreonID: "test_patreon_123", TierID: "journeyman", PatronStatus: "former_patron"}, nil)
-	mockDB.On("StoreRefreshToken", mock.Anything, "test_patreon_123", mock.Anything).Return(nil)
+	mockDB.On("StoreRefreshToken", mock.Anything, "test_patreon_123", mock.Anything, "").Return(nil)
 
 	req := httptest.NewRequest("GET", "/auth/token/status?token=sometoken", nil)
 	w := httptest.NewRecorder()
@@ -116,7 +116,7 @@ func TestCheckTokenStatus_MissingToken(t *testing.T) {
 func TestCheckTokenStatus_DBError(t *testing.T) {
 	mockDB := new(MockTokenDatabase)
 	tokenLogin := &TokenLogin{db: mockDB}
-	mockDB.On("CheckTokenLogin", mock.Anything, "badtoken").Return(false, "", errors.New("not found"))
+	mockDB.On("CheckTokenLogin", mock.Anything, "badtoken").Return(false, "", "", errors.New("not found"))
 
 	req := httptest.NewRequest("GET", "/auth/token/status?token=badtoken", nil)
 	w := httptest.NewRecorder()
@@ -130,7 +130,7 @@ func TestCheckTokenStatus_DBError(t *testing.T) {
 func TestCheckTokenStatus_NotFulfilled(t *testing.T) {
 	mockDB := new(MockTokenDatabase)
 	tokenLogin := &TokenLogin{db: mockDB}
-	mockDB.On("CheckTokenLogin", mock.Anything, "unfulfilledtoken").Return(false, "", nil)
+	mockDB.On("CheckTokenLogin", mock.Anything, "unfulfilledtoken").Return(false, "", "", nil)
 
 	req := httptest.NewRequest("GET", "/auth/token/status?token=unfulfilledtoken", nil)
 	w := httptest.NewRecorder()
@@ -149,10 +149,10 @@ func TestCheckTokenStatus_NotFulfilled(t *testing.T) {
 func TestCheckTokenStatus_IssuesCurrentAccount(t *testing.T) {
 	mockDB := new(MockTokenDatabase)
 	tokenLogin := &TokenLogin{db: mockDB}
-	mockDB.On("CheckTokenLogin", mock.Anything, "sometoken").Return(true, "uuid-1", nil)
+	mockDB.On("CheckTokenLogin", mock.Anything, "sometoken").Return(true, "uuid-1", "", nil)
 	mockDB.On("GetPatreonIDFromUserID", mock.Anything, "uuid-1").Return("p1", nil)
 	mockDB.On("GetUserAccount", mock.Anything, "p1").Return(db.UserAccount{ID: "uuid-1", PatreonID: "p1", TierID: "journeyman", PatronStatus: "former_patron"}, nil)
-	mockDB.On("StoreRefreshToken", mock.Anything, "p1", mock.Anything).Return(nil)
+	mockDB.On("StoreRefreshToken", mock.Anything, "p1", mock.Anything, "").Return(nil)
 
 	w := httptest.NewRecorder()
 	tokenLogin.CheckTokenStatus(w, httptest.NewRequest("GET", "/auth/token/status?token=sometoken", nil))
@@ -169,7 +169,7 @@ func TestCheckTokenStatus_IssuesCurrentAccount(t *testing.T) {
 func TestCheckTokenStatus_RefusesClosedAccount(t *testing.T) {
 	mockDB := new(MockTokenDatabase)
 	tokenLogin := &TokenLogin{db: mockDB}
-	mockDB.On("CheckTokenLogin", mock.Anything, "sometoken").Return(true, "uuid-1", nil)
+	mockDB.On("CheckTokenLogin", mock.Anything, "sometoken").Return(true, "uuid-1", "", nil)
 	mockDB.On("GetPatreonIDFromUserID", mock.Anything, "uuid-1").Return("p1", nil)
 	mockDB.On("GetUserAccount", mock.Anything, "p1").Return(db.UserAccount{ID: "uuid-1", PatreonID: "p1", Closed: true}, nil)
 
@@ -177,5 +177,5 @@ func TestCheckTokenStatus_RefusesClosedAccount(t *testing.T) {
 	tokenLogin.CheckTokenStatus(w, httptest.NewRequest("GET", "/auth/token/status?token=sometoken", nil))
 
 	assert.Equal(t, http.StatusForbidden, w.Code)
-	mockDB.AssertNotCalled(t, "StoreRefreshToken", mock.Anything, mock.Anything, mock.Anything)
+	mockDB.AssertNotCalled(t, "StoreRefreshToken", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 }

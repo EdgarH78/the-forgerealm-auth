@@ -71,6 +71,15 @@ func userToken(t *testing.T, mutate func(jwt.MapClaims)) string {
 	return signHS256(t, testUserSecret, c)
 }
 
+// foundryUserToken is a real Foundry token for the test user, as
+// /auth/token/status issues it. Call after setAdminEnv.
+func foundryUserToken(t *testing.T) string {
+	t.Helper()
+	token, err := generateJWT(testUserID, "master", "active_patron", FoundryApp)
+	require.NoError(t, err)
+	return token
+}
+
 func adminToken(t *testing.T, mutate func(jwt.MapClaims)) string {
 	now := time.Now()
 	c := jwt.MapClaims{"sub": testUserID, "iss": adminIssuer, "aud": adminAudience, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix()}
@@ -168,6 +177,8 @@ func TestAdminToken_Refusals(t *testing.T) {
 		{"sub not a uuid", admin, userToken(t, func(c jwt.MapClaims) { c["sub"] = "12345" }), 401, "invalid_token"},
 		{"unknown user", admin, userToken(t, func(c jwt.MapClaims) { c["sub"] = "00000000-0000-0000-0000-000000000000" }), 401, "invalid_token"},
 		{"db error", &fakeAdminDB{roleErr: errors.New("down")}, userToken(t, nil), 500, "internal"},
+		{"foundry token", admin, foundryUserToken(t), 401, "invalid_token"},
+		{"any audience", admin, userToken(t, func(c jwt.MapClaims) { c["aud"] = "atlasforge-api-service" }), 401, "invalid_token"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

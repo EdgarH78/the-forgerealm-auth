@@ -108,22 +108,24 @@ func (db *PostgresDB) RecordWebhook(ctx context.Context, rec WebhookRecord) erro
 	return nil
 }
 
-// RotateRefreshToken revokes a valid refresh token and returns its Patreon ID.
-// A token can be used once; a second use returns ErrInvalidRefreshToken.
-func (db *PostgresDB) RotateRefreshToken(ctx context.Context, token string) (string, error) {
-	var patreonID string
+// RotateRefreshToken revokes a valid refresh token and returns its Patreon ID
+// and the app it was issued for ("" for a session token, including every token
+// issued before apps existed). A token can be used once; a second use returns
+// ErrInvalidRefreshToken.
+func (db *PostgresDB) RotateRefreshToken(ctx context.Context, token string) (string, string, error) {
+	var patreonID, app string
 	err := db.pool.QueryRow(ctx, `
 		UPDATE forgerealm_auth.refresh_tokens SET revoked = true
 		WHERE id = $1 AND NOT revoked AND expires_at > CURRENT_TIMESTAMP
-		RETURNING patreon_id
-	`, hashToken(token)).Scan(&patreonID)
+		RETURNING patreon_id, COALESCE(app, '')
+	`, hashToken(token)).Scan(&patreonID, &app)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrInvalidRefreshToken
+		return "", "", ErrInvalidRefreshToken
 	}
 	if err != nil {
-		return "", fmt.Errorf("rotate refresh token: %w", err)
+		return "", "", fmt.Errorf("rotate refresh token: %w", err)
 	}
-	return patreonID, nil
+	return patreonID, app, nil
 }
 
 // GetUserAccount returns the account a token is issued from. A null tier reads

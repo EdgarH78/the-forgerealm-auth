@@ -45,7 +45,8 @@ cp .env.example .env
 
 5. Run the database migrations:
 ```bash
-# Execute the SQL script in scripts/001_create_tables.sql
+# Applies every unapplied scripts/NNN_*.sql and records it in forgerealm_auth.schema_migrations
+DATABASE_URL=postgres://... go run ./cmd/migrate
 ```
 
 6. Run the service:
